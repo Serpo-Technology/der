@@ -447,35 +447,8 @@ pub async fn execute_fragment(
 // the pinned trust store.
 // ---------------------------------------------------------------------------
 
-const MAX_INDEX_BYTES: usize = 1 << 20;
+pub use der_registries::{normalize_registry_url, parse_registry_index, MAX_INDEX_BYTES};
 const MAX_BUNDLE_DOWNLOAD_BYTES: usize = 12 << 20;
-
-/// Validates a registry index body and resolves bundle URLs against the
-/// index URL. Returns the entries as JSON for the UI.
-pub fn parse_registry_index(index_url: &str, body: &str) -> Result<Value, String> {
-    let value: Value = serde_json::from_str(body).map_err(|e| format!("index is not JSON: {}", e))?;
-    if value.get("formatVersion").and_then(Value::as_u64) != Some(1) {
-        return Err("index formatVersion is not 1".to_string());
-    }
-    let base = reqwest::Url::parse(index_url).map_err(|e| format!("bad index URL: {}", e))?;
-    let mut parts: Vec<Value> = Vec::new();
-    for part in value.get("parts").and_then(Value::as_array).unwrap_or(&Vec::new()) {
-        let mut part = part.clone();
-        let bundle_url = part
-            .get("bundleUrl")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "index entry has no bundleUrl".to_string())?;
-        let absolute = base
-            .join(bundle_url)
-            .map_err(|e| format!("bad bundleUrl {}: {}", bundle_url, e))?;
-        if absolute.scheme() != "https" && absolute.scheme() != "http" {
-            return Err(format!("bundleUrl must be http(s), got {}", absolute));
-        }
-        part["bundleUrl"] = Value::String(absolute.to_string());
-        parts.push(part);
-    }
-    Ok(serde_json::json!({ "formatVersion": 1, "parts": parts }))
-}
 
 fn registry_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -483,21 +456,6 @@ fn registry_client() -> Result<reqwest::Client, String> {
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))
-}
-
-/// Registries are untrusted transport (the signature and trust flow judges
-/// installs), so plain HTTP is fine where it is the honest scheme: bare
-/// URLs default to https, loopback hosts to http.
-pub(crate) fn normalize_registry_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return trimmed.to_string();
-    }
-    let loopback = trimmed.starts_with("localhost")
-        || trimmed.starts_with("127.0.0.1")
-        || trimmed.starts_with("[::1]");
-    let scheme = if loopback { "http" } else { "https" };
-    format!("{}://{}", scheme, trimmed)
 }
 
 fn registry_request_error(url: &str, error: reqwest::Error) -> String {
@@ -515,8 +473,8 @@ fn registry_request_error(url: &str, error: reqwest::Error) -> String {
 
 #[tauri::command]
 pub async fn fetch_registry_index(url: String) -> Result<Value, String> {
-    let url = normalize_registry_url(&url);
-    let response = registry_client()?
+    let url = normalize_registry_url(&url)?;
+    let mut response = registry_client()?
         .get(&url)
         .send()
         .await
@@ -524,19 +482,20 @@ pub async fn fetch_registry_index(url: String) -> Result<Value, String> {
     if !response.status().is_success() {
         return Err(format!("Registry answered {}", response.status()));
     }
-    let body = response
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read the index: {}", e))?;
-    if body.len() > MAX_INDEX_BYTES {
-        return Err("Registry index is unreasonably large".to_string());
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if body.len().saturating_add(chunk.len()) > MAX_INDEX_BYTES {
+            return Err("Registry index is too large".into());
+        }
+        body.extend_from_slice(&chunk);
     }
-    parse_registry_index(&url, &String::from_utf8_lossy(&body))
+    let text = std::str::from_utf8(&body).map_err(|_| "Invalid index encoding")?;
+    parse_registry_index(response.url().as_str(), text)
 }
 
 #[tauri::command]
 pub async fn download_registry_bundle(url: String) -> Result<String, String> {
-    let url = normalize_registry_url(&url);
+    let url = normalize_registry_url(&url)?;
     let response = registry_client()?
         .get(&url)
         .send()
@@ -563,23 +522,23 @@ mod registry_tests {
     #[test]
     fn bare_registry_urls_get_a_scheme_and_loopback_stays_http() {
         assert_eq!(
-            normalize_registry_url("registry.example.io/index.json"),
+            normalize_registry_url("registry.example.io/index.json").unwrap(),
             "https://registry.example.io/index.json"
         );
         assert_eq!(
-            normalize_registry_url("localhost:8940/index.json"),
+            normalize_registry_url("localhost:8940/index.json").unwrap(),
             "http://localhost:8940/index.json"
         );
         assert_eq!(
-            normalize_registry_url("127.0.0.1:8940/index.json"),
+            normalize_registry_url("127.0.0.1:8940/index.json").unwrap(),
             "http://127.0.0.1:8940/index.json"
         );
         assert_eq!(
-            normalize_registry_url("  https://kept.example.io/index.json "),
+            normalize_registry_url("  https://kept.example.io/index.json ").unwrap(),
             "https://kept.example.io/index.json"
         );
         assert_eq!(
-            normalize_registry_url("http://localhost:8940/index.json"),
+            normalize_registry_url("http://localhost:8940/index.json").unwrap(),
             "http://localhost:8940/index.json"
         );
     }

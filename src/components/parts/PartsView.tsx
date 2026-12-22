@@ -24,9 +24,10 @@ interface PartsViewProps {
 export const PartsView: React.FC<PartsViewProps> = ({ onError }) => {
   const [installed, setInstalled] = useState<InstalledFragment[]>([]);
   const [staged, setStaged] = useState<StageSummary | null>(null);
-  const [registryUrl, setRegistryUrl] = useState(
-    () => localStorage.getItem('der-registry-url') ?? ''
-  );
+  const [registryUrl, setRegistryUrl] = useState('');
+  const [activeUrl, setActiveUrl] = useState('');
+  const [sources, setSources] = useState<string[]>([]);
+  const request = useRef(0);
   const [registryParts, setRegistryParts] = useState<RegistryPartEntry[] | null>(null);
   const [partSecrets, setPartSecrets] = useState<Record<string, string[]>>({});
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
@@ -72,31 +73,39 @@ export const PartsView: React.FC<PartsViewProps> = ({ onError }) => {
     [secretDrafts, onError]
   );
 
-  const handleFetchRegistry = useCallback(async () => {
-    const url = registryUrl.trim();
-    if (!url) return;
+  const updateRegistry = useCallback(async (
+    action: Parameters<typeof fragmentsService.repositories>[0],
+    url = '',
+    previous?: string
+  ) => {
+    const id = ++request.current;
     setBusy(true);
     try {
-      const index = await fragmentsService.fetchRegistryIndex(url);
-      setRegistryParts(index.parts);
-      localStorage.setItem('der-registry-url', url);
+      const saved = await fragmentsService.repositories(action, url, previous);
+      if (action === 'import') localStorage.removeItem('der-registry-url');
+      if (id !== request.current) return;
+      setSources(saved.urls);
+      setActiveUrl(saved.url ?? '');
+      setRegistryUrl(saved.url ?? '');
+      setRegistryParts(null);
+      if (saved.url) {
+        const index = await fragmentsService.fetchRegistryIndex(saved.url);
+        if (id === request.current) setRegistryParts(index.parts);
+      }
     } catch (error) {
-      onError?.(error instanceof Error ? error.message : describeInvokeError(error));
+      if (id === request.current && action !== 'read') {
+        onError?.(error instanceof Error ? error.message : describeInvokeError(error));
+      }
     } finally {
-      setBusy(false);
+      if (id === request.current) setBusy(false);
     }
-  }, [registryUrl, onError]);
+  }, [onError]);
 
-  // A saved registry is checked quietly when the view opens, so newer part
-  // versions show up without anyone remembering to fetch. Failures stay
-  // silent here; the manual Fetch button reports them.
+  const initRegistry = useRef(updateRegistry);
   useEffect(() => {
-    const url = localStorage.getItem('der-registry-url')?.trim();
-    if (!url) return;
-    fragmentsService
-      .fetchRegistryIndex(url)
-      .then((index) => setRegistryParts(index.parts))
-      .catch(() => {});
+    const legacy = localStorage.getItem('der-registry-url')?.trim();
+    void initRegistry.current(legacy ? 'import' : 'read', legacy);
+    return () => { ++request.current; };
   }, []);
 
   const handleInstallFromRegistry = useCallback(
@@ -256,7 +265,22 @@ export const PartsView: React.FC<PartsViewProps> = ({ onError }) => {
       </div>
 
       <div className="parts-registry">
-        <h3>Browse a registry</h3>
+        <h3>Part repositories</h3>
+        {sources.length > 0 && (
+          <div className="parts-registry-bar">
+            <select
+              aria-label="Active repository"
+              disabled={busy}
+              value={activeUrl}
+              onChange={(e) => updateRegistry('select', e.target.value)}
+            >
+              {sources.map((url) => <option key={url} value={url}>{url}</option>)}
+            </select>
+            <button disabled={busy} onClick={() => updateRegistry('remove', activeUrl)}>
+              Remove
+            </button>
+          </div>
+        )}
         <div className="parts-registry-bar">
           <input
             value={registryUrl}
@@ -265,9 +289,15 @@ export const PartsView: React.FC<PartsViewProps> = ({ onError }) => {
             disabled={busy}
             aria-label="Registry index URL"
           />
-          <button onClick={handleFetchRegistry} disabled={busy || !registryUrl.trim()}>
-            Fetch
+          <button onClick={() => updateRegistry('add', registryUrl)} disabled={busy || !registryUrl.trim()}>
+            {activeUrl && registryUrl.trim() === activeUrl ? 'Refresh' : 'Add'}
           </button>
+          {activeUrl && activeUrl !== registryUrl.trim() && (
+            <button disabled={busy || !registryUrl.trim()}
+              onClick={() => updateRegistry('replace', registryUrl, activeUrl)}>
+              Replace active
+            </button>
+          )}
         </div>
         {registryParts && registryParts.length === 0 && (
           <p className="parts-registry-note">The registry lists no parts.</p>

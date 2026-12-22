@@ -1492,6 +1492,7 @@ pub fn run() {
             open_experience_window,
             refresh_tray_menu,
             fragments::stage_fragment,
+            runtime::manage::part_repositories,
             fragments::fetch_registry_index,
             fragments::execute_part_remote,
             fragments::set_part_credential,

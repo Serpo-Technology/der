@@ -298,6 +298,7 @@ public struct InboundMessage: Decodable, Sendable {
     public let noteKind: String?
     public let installed: [InstalledPartShape]?
     public let registryUrl: String?
+    public let registryUrls: [String]?
     public let registry: [RegistryEntryShape]?
     public let review: StageReviewShape?
 }

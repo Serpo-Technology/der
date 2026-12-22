@@ -1,0 +1,11 @@
+[package]
+name = "der-registries"
+version = "0.1.0"
+edition = "2021"
+description = "Portable DER part repository selection and index validation"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"

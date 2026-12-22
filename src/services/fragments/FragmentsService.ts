@@ -215,6 +215,14 @@ export class FragmentsService {
   }
 
   /** Registry entries with bundle URLs resolved to absolute http(s). */
+  async repositories(
+    action: 'read' | 'add' | 'import' | 'remove' | 'select' | 'replace',
+    url = '',
+    previous?: string
+  ): Promise<{ url: string | null; urls: string[] }> {
+    return invoke('part_repositories', { action, url, previous: previous ?? null });
+  }
+
   async fetchRegistryIndex(url: string): Promise<RegistryIndex> {
     return await invoke<RegistryIndex>('fetch_registry_index', { url });
   }

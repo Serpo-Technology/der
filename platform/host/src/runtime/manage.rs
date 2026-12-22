@@ -18,24 +18,45 @@ fn registry_url_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
         .map(|dir| dir.join("settings").join("registry.json"))
 }
 
-fn load_registry_url(app: &tauri::AppHandle) -> Option<String> {
-    let path = registry_url_path(app)?;
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&raw).ok()?;
-    value
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_string)
-}
+static REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn save_registry_url(app: &tauri::AppHandle, url: &str) {
-    let Some(path) = registry_url_path(app) else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+/// Both desktop views edit the same file. "import" folds in a legacy
+/// webview preference once, without displacing an existing native selection.
+#[tauri::command]
+pub fn part_repositories(
+    app: tauri::AppHandle,
+    action: String,
+    url: String,
+    previous: Option<String>,
+) -> Result<der_registries::Repositories, String> {
+    let _guard = REGISTRY_LOCK.lock().map_err(|_| "Registry settings unavailable")?;
+    let path = registry_url_path(&app).ok_or("Missing settings directory")?;
+    let mut saved = match std::fs::read(&path) {
+        Ok(bytes) => der_registries::Repositories::load(
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid registry settings")?,
+        )?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(e.to_string()),
+    };
+    if action == "read" {
+        return Ok(saved);
     }
-    let _ = std::fs::write(path, json!({ "url": url }).to_string());
+    if action == "import" {
+        let active = saved.url.clone();
+        saved.edit("add", &url, None)?;
+        if active.is_some() {
+            saved.url = active;
+        }
+    } else {
+        saved.edit(&action, &url, previous.as_deref())?;
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::create_dir_all(path.parent().ok_or("Missing settings directory")?)
+        .map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+    std::fs::write(&temp, bytes).and_then(|_| std::fs::rename(&temp, &path))
+        .map_err(|e| e.to_string())?;
+    Ok(saved)
 }
 
 /// The webview's version ordering: dotted segments compared numerically.
@@ -188,7 +209,10 @@ pub async fn parts_snapshot(
     note: Option<(&str, &str)>,
     review: Option<Value>,
 ) -> Value {
-    let registry_url = load_registry_url(app);
+    let settings = part_repositories(app.clone(), "read".into(), String::new(), None);
+    let error = settings.as_ref().err().cloned();
+    let saved = settings.unwrap_or_default();
+    let registry_url = saved.url;
     // A saved registry is checked quietly so newer versions show up; the
     // manual fetch reports failures.
     let registry = match &registry_url {
@@ -199,8 +223,13 @@ pub async fn parts_snapshot(
         "cmd": "parts",
         "installed": installed_parts(app),
         "registryUrl": registry_url,
+        "registryUrls": saved.urls,
         "registry": registry,
     });
+    if let Some(error) = error {
+        message["noteKind"] = json!("error");
+        message["note"] = json!(error);
+    }
     if let Some(review) = review {
         message["review"] = review;
     }
@@ -366,20 +395,21 @@ pub async fn handle_action(app: &tauri::AppHandle, event: &Value) {
             let snapshot = parts_snapshot(app, None, None).await;
             sidecar::send_panel_message(app, &snapshot);
         }
-        "partsFetchRegistry" => {
-            let url = text("url");
-            let trimmed = url.trim();
-            let snapshot = if trimmed.is_empty() {
-                parts_snapshot(app, Some(("error", "Enter a registry URL")), None).await
+        "partsFetchRegistry" | "partsRepository" => {
+            let action = if text("event") == "partsFetchRegistry" {
+                "add".to_string()
             } else {
-                match registry_entries(app, trimmed).await {
-                    Ok(_) => {
-                        save_registry_url(app, trimmed);
-                        parts_snapshot(app, None, None).await
-                    }
-                    Err(error) => parts_snapshot(app, Some(("error", &error)), None).await,
-                }
+                text("action")
             };
+            let result = part_repositories(app.clone(), action, text("url"), Some(text("previous")));
+            let mut snapshot = parts_snapshot(app, None, None).await;
+            if let Err(error) = result {
+                snapshot["noteKind"] = json!("error");
+                snapshot["note"] = json!(error);
+            } else if !snapshot["registryUrl"].is_null() && snapshot["registry"].is_null() {
+                snapshot["noteKind"] = json!("error");
+                snapshot["note"] = json!("Could not load this repository. Check its URL and connection.");
+            }
             sidecar::send_panel_message(app, &snapshot);
         }
         "partsInstallRegistry" => {
@@ -480,6 +510,7 @@ pub fn is_management_event(name: &str) -> bool {
             | "smtpSave"
             | "smtpRemove"
             | "openParts"
+            | "partsRepository"
             | "partsFetchRegistry"
             | "partsInstallRegistry"
             | "partsInstallFile"

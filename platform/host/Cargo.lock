@@ -1110,6 +1110,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "der-registries"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "der-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1334,6 +1343,7 @@ dependencies = [
  "der-llm",
  "der-mail",
  "der-parts",
+ "der-registries",
  "der-runtime",
  "der-session",
  "der-store",
