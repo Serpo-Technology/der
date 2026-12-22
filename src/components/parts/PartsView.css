@@ -207,6 +207,15 @@
   gap: 8px;
 }
 
+.parts-registry-bar select {
+  min-width: 0;
+  flex: 1;
+}
+
+.parts-registry-bar + .parts-registry-bar {
+  margin-top: 8px;
+}
+
 .parts-registry-bar input {
   flex: 1;
   padding: 8px 12px;

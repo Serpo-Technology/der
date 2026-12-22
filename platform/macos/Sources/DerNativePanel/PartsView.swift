@@ -11,6 +11,8 @@ final class PartsModel: ObservableObject {
     @Published var installed: [InstalledPartShape] = []
     @Published var registry: [RegistryEntryShape]?
     @Published var registryUrl = ""
+    @Published var activeRegistry = ""
+    @Published var registryUrls: [String] = []
     @Published var review: StageReviewShape?
     @Published var forceDowngrade = false
     @Published var note: String?
@@ -23,8 +25,12 @@ final class PartsModel: ObservableObject {
             self.installed = installed
         }
         registry = message.registry
-        if let url = message.registryUrl, registryUrl.isEmpty {
-            registryUrl = url
+        if let urls = message.registryUrls {
+            registryUrls = urls
+            activeRegistry = message.registryUrl ?? ""
+            if message.noteKind != "error" || registryUrl.isEmpty {
+                registryUrl = activeRegistry
+            }
         }
         if let review = message.review {
             self.review = review
@@ -34,10 +40,12 @@ final class PartsModel: ObservableObject {
         noteIsError = message.noteKind == "error"
     }
 
-    func fetchRegistry() {
+    func changeRegistry(_ action: String, url: String? = nil) {
         Outbound.shared.send([
-            "event": "partsFetchRegistry",
-            "url": registryUrl.trimmingCharacters(in: .whitespaces),
+            "event": "partsRepository",
+            "action": action,
+            "url": (url ?? registryUrl).trimmingCharacters(in: .whitespacesAndNewlines),
+            "previous": activeRegistry,
         ])
     }
 
@@ -129,11 +137,31 @@ struct PartsView: View {
 
                 GroupBox("Registry") {
                     VStack(alignment: .leading, spacing: 10) {
+                        if !model.registryUrls.isEmpty {
+                            HStack {
+                                Picker("Active repository", selection: Binding(
+                                    get: { model.activeRegistry },
+                                    set: { model.changeRegistry("select", url: $0) }
+                                )) {
+                                    ForEach(model.registryUrls, id: \.self) { url in
+                                        Text(url).tag(url)
+                                    }
+                                }
+                                Button("Remove") {
+                                    model.changeRegistry("remove", url: model.activeRegistry)
+                                }
+                            }
+                        }
                         HStack {
-                            TextField("Registry URL (.../index.json)", text: $model.registryUrl)
-                                .onSubmit { model.fetchRegistry() }
-                            Button("Fetch") { model.fetchRegistry() }
-                                .disabled(model.registryUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+                            TextField("Repository index URL", text: $model.registryUrl)
+                                .onSubmit { model.changeRegistry("add") }
+                            Button(model.registryUrl == model.activeRegistry ? "Refresh" : "Add") {
+                                model.changeRegistry("add")
+                            }.disabled(model.registryUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+                            if !model.activeRegistry.isEmpty && model.registryUrl != model.activeRegistry {
+                                Button("Replace active") { model.changeRegistry("replace") }
+                                    .disabled(model.registryUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+                            }
                         }
                         if let registry = model.registry {
                             if registry.isEmpty {

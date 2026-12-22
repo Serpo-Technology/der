@@ -23,6 +23,7 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 der-runtime = { path = "../../runtime-core" }
 der-http = { path = "../services/http" }
+der-registries = { path = "../services/registries" }
 der-wire = { path = "../services/wire" }
 der-mail = { path = "../services/mail" }
 der-llm = { path = "../services/llm" }
